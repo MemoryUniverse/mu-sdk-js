@@ -173,6 +173,23 @@ export const recallItemViewSchema = z
     // Both default to the values every pre-existing caller already observed (null / false).
     turn_seq: z.number().int().nullable().optional(),
     is_neighbor: z.boolean().default(false),
+    // AD-308 / AD-316 (AD-328): the bi-temporal trio the Python contract
+    // (`packages/mu-contracts/src/mu_contracts/contracts/recall.py:123-138`) gained with the
+    // temporal-recall capability. EXACTLY the same failure as the `turn_seq`/`is_neighbor` pair
+    // above (one capability later): this schema is `.strict()` so a RecallItemView carrying
+    // `valid_at`/`occurred_at` — which every real server response now does — made the TS SDK
+    // RAISE on a valid response. MEASURED red on mu-core@6bd7bcf (container-free tier on the VM):
+    // `test_ts_sdk_has_not_drifted` plus 6 of its own meta-tests (they assert "the SDKs are dirty
+    // before the mutation") failed for this one drift alone — 7 failed / 1993 passed.
+    // Idiom copied from the already-shipped `MemoryItem.valid_at` twin (`memory.ts:94`) and every
+    // default is the value each pre-existing caller already observed (null / false / null).
+    // NOTE (deliberate): no comma appears in this comment outside parentheses. `wire_contract.py`
+    // `_ts_fields` splits entries on depth-0 commas BEFORE stripping `//` comments (AD-328) so a
+    // prose comma silently drops the NEXT field from the parsed set — which is how the first
+    // attempt at this fix still reported `valid_at` missing after it had been written.
+    valid_at: z.coerce.date().nullable().optional(),
+    valid_at_inferred: z.boolean().default(false),
+    occurred_at: z.coerce.date().nullable().optional(),
   })
   .strict();
 
