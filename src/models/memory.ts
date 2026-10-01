@@ -54,6 +54,12 @@ export const memoryCreateRequestSchema = z
     predicate: z.string().nullable().optional(),
     object: z.string().nullable().optional(),
     metadata: z.record(z.string()).default({}),
+    // AD-346: the WORLD-TIME the activity occurred, asserted by the caller — the hosted-wire half
+    // of canonical `AddRequest.occurred_at` (mu-core `contracts/requests.py`). Optional and
+    // additive: omitted, the body is byte-identical to the pre-AD-346 wire. A `Date` or ISO-8601
+    // string is accepted and serialises to ISO-8601; an unparseable value throws here, loudly,
+    // rather than reaching the server as `Invalid Date`.
+    occurred_at: z.coerce.date().nullable().optional(),
   })
   .strict();
 

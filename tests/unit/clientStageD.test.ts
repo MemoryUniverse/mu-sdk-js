@@ -376,14 +376,54 @@ describe("MemoryClient#add — R3 reconciliation", () => {
     }
   });
 
-  it("legacy/shared path REJECTS occurredAt — the frozen MemoryCreateRequest body cannot carry it", async () => {
+  it("legacy/shared (hosted) path SENDS occurred_at on the MemoryCreateRequest body (AD-346)", async () => {
     const transport = transportWith(201, WRITE_RESULT_BODY);
     const client = new MemoryClient({ transport, auth: FAKE_AUTH });
     try {
-      await expect(client.add("hello", { occurredAt: new Date() })).rejects.toBeInstanceOf(
-        PlaneFieldRejectedError,
-      );
-      expect(transport.calls).toHaveLength(0);
+      await client.add("hello", { occurredAt: new Date("2023-05-07T13:56:00Z") });
+      expect(transport.calls[0]?.path).toBe("/memories");
+      expect(transport.calls[0]?.jsonBody).toMatchObject({
+        content: "hello",
+        visibility: "shared",
+        occurred_at: "2023-05-07T13:56:00.000Z",
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("legacy/shared path accepts an ISO-8601 string and rejects an unparseable one before sending", async () => {
+    const transport = transportWith(201, WRITE_RESULT_BODY);
+    const client = new MemoryClient({ transport, auth: FAKE_AUTH });
+    try {
+      await client.add("hello", { occurredAt: "2023-05-07T13:56:00Z" });
+      expect(transport.calls[0]?.jsonBody).toMatchObject({
+        occurred_at: "2023-05-07T13:56:00.000Z",
+      });
+      await expect(client.add("hello", { occurredAt: "not a date" })).rejects.toThrow();
+      expect(transport.calls).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("legacy/shared path omits occurred_at when not supplied (byte-identical pre-AD-346 body)", async () => {
+    const transport = transportWith(201, WRITE_RESULT_BODY);
+    const client = new MemoryClient({ transport, auth: FAKE_AUTH });
+    try {
+      await client.add("hello");
+      expect(transport.calls[0]?.jsonBody).not.toHaveProperty("occurred_at");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("legacy/shared path parses the hosted plane's write RECEIPT (not only the full row)", async () => {
+    const transport = transportWith(201, WRITE_RESULT_BODY);
+    const client = new MemoryClient({ transport, auth: FAKE_AUTH });
+    try {
+      const result = await client.add("hello", { occurredAt: new Date("2023-05-07T00:00:00Z") });
+      expect((result as { memory_id: string }).memory_id).toBe(WRITE_RESULT_BODY.memory_id);
     } finally {
       await client.close();
     }

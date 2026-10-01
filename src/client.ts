@@ -77,12 +77,7 @@ import type { SdkConfig } from "./config.js";
 import { loadEngineServerAuth, planeConfigFor, validatePlaneFields } from "./config.js";
 import { type RequestFunc, withRetry, withTimeout, withTrace } from "./decorators.js";
 import { mapWireError } from "./errorMapping.js";
-import {
-  NotFoundError,
-  PlaneFieldRejectedError,
-  SdkConfigError,
-  UnsupportedModeError,
-} from "./errors.js";
+import { NotFoundError, SdkConfigError, UnsupportedModeError } from "./errors.js";
 import {
   type AskRequest,
   type AskResult,
@@ -139,10 +134,10 @@ export interface AddOptions extends RequestSignalOption {
   tier?: MemoryTier;
   importanceScore?: number;
   /** AD-312: the WORLD-TIME the activity actually occurred, asserted by the caller (canonical
-   * `AddRequest.occurred_at`, mu-core `contracts/requests.py`). Private-plane wire only
-   * (`mode="local_server"`), exactly like mu-sdk-python's `add(occurred_at=...)`: the legacy/shared
-   * `MemoryCreateRequest` body is FROZEN and does not carry it, so on that path it is rejected
-   * rather than silently dropped. A `Date` is serialised as ISO-8601 UTC. */
+   * `AddRequest.occurred_at`, mu-core `contracts/requests.py`). Carried on BOTH wires: the
+   * private-plane body (`mode="local_server"`) and — since AD-346 — the hosted/shared
+   * `MemoryCreateRequest` body, exactly like mu-sdk-python's `add(occurred_at=...)`. A `Date` is
+   * serialised as ISO-8601 UTC. */
   occurredAt?: Date | string;
   idempotencyKey?: string;
   localMemoryId?: string;
@@ -516,14 +511,6 @@ export class MemoryClient {
       });
       return memoryWriteResultSchema.parse(response.jsonBody);
     }
-    if (options.occurredAt !== undefined) {
-      // AD-312 parity: the FROZEN `MemoryCreateRequest` body has no `occurred_at`; forwarding it
-      // would be a silent no-op, so fail loud (same rule + same error as mu-sdk-python).
-      throw new PlaneFieldRejectedError("occurred_at", {
-        plane: "private",
-        reason: "the shared/legacy POST /memories body is frozen and carries no occurred_at",
-      });
-    }
     const request: MemoryCreateRequest = memoryCreateRequestSchema.parse({
       content,
       visibility: options.visibility ?? "shared",
@@ -534,15 +521,29 @@ export class MemoryClient {
       predicate: options.predicate,
       object: options.object,
       metadata: options.metadata ?? {},
+      // AD-346: now part of the hosted `MemoryCreateRequest` body (omitted when not supplied).
+      occurred_at: options.occurredAt,
     });
     const headers = options.idempotencyKey
       ? { [IDEMPOTENCY_KEY_HEADER]: options.idempotencyKey }
       : undefined;
+    // `occurred_at` leaves the schema as a `Date` (z.coerce.date). The wire body is built here as
+    // the LITERAL JSON the server validates: an ISO-8601 string, and the key ABSENT when the
+    // caller asserted nothing — so an omitted value is byte-identical to the pre-AD-346 body.
+    const { occurred_at: occurredAt, ...rest } = request;
+    const wireBody = occurredAt ? { ...rest, occurred_at: occurredAt.toISOString() } : rest;
     const response = await this._execute("POST", "/memories", {
-      jsonBody: request,
+      jsonBody: wireBody,
       headers,
       signal: options.signal,
     });
+    // The hosted plane (`mu-server`, `response_model=MemoryWriteResult`) answers this route with
+    // the write RECEIPT; the conformance server still answers with the full `MemoryResponse` row.
+    // Parsing only the row made a real hosted write throw ZodError AFTER the server had accepted
+    // it (mu-sdk-python's `_parse_add_response` has tried the receipt first since R2). Receipt
+    // first, row second — both are closed schemas, so neither can match the other's payload.
+    const receipt = memoryWriteResultSchema.safeParse(response.jsonBody);
+    if (receipt.success) return receipt.data;
     return memoryResponseSchema.parse(response.jsonBody);
   }
 
