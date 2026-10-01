@@ -340,6 +340,55 @@ describe("MemoryClient#add — R3 reconciliation", () => {
     }
   });
 
+  it("mode=local_server sends occurred_at (Date -> ISO-8601) on the wire (AD-312 parity)", async () => {
+    const transport = transportWith(201, WRITE_RESULT_BODY);
+    const client = new MemoryClient({
+      mode: "local_server",
+      endpoint: "http://unit-test.invalid",
+      auth: FAKE_AUTH,
+      transport,
+    });
+    try {
+      await client.add("hello", { user: "u1", occurredAt: new Date("2023-05-07T00:00:00Z") });
+      expect(transport.calls[0]?.jsonBody).toEqual({
+        content: "hello",
+        user: "u1",
+        occurred_at: "2023-05-07T00:00:00.000Z",
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("mode=local_server omits occurred_at when not supplied (byte-identical pre-AD-312 body)", async () => {
+    const transport = transportWith(201, WRITE_RESULT_BODY);
+    const client = new MemoryClient({
+      mode: "local_server",
+      endpoint: "http://unit-test.invalid",
+      auth: FAKE_AUTH,
+      transport,
+    });
+    try {
+      await client.add("hello", { user: "u1" });
+      expect(transport.calls[0]?.jsonBody).not.toHaveProperty("occurred_at");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("legacy/shared path REJECTS occurredAt — the frozen MemoryCreateRequest body cannot carry it", async () => {
+    const transport = transportWith(201, WRITE_RESULT_BODY);
+    const client = new MemoryClient({ transport, auth: FAKE_AUTH });
+    try {
+      await expect(client.add("hello", { occurredAt: new Date() })).rejects.toBeInstanceOf(
+        PlaneFieldRejectedError,
+      );
+      expect(transport.calls).toHaveLength(0);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("mode=local_server rejects visibility=/subject=/predicate=/object= — no shared plane configured", async () => {
     const transport = transportWith(201, WRITE_RESULT_BODY);
     const client = new MemoryClient({

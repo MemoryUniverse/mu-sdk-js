@@ -77,7 +77,12 @@ import type { SdkConfig } from "./config.js";
 import { loadEngineServerAuth, planeConfigFor, validatePlaneFields } from "./config.js";
 import { type RequestFunc, withRetry, withTimeout, withTrace } from "./decorators.js";
 import { mapWireError } from "./errorMapping.js";
-import { NotFoundError, SdkConfigError, UnsupportedModeError } from "./errors.js";
+import {
+  NotFoundError,
+  PlaneFieldRejectedError,
+  SdkConfigError,
+  UnsupportedModeError,
+} from "./errors.js";
 import {
   type AskRequest,
   type AskResult,
@@ -133,6 +138,12 @@ export interface AddOptions extends RequestSignalOption {
   visibility?: Visibility;
   tier?: MemoryTier;
   importanceScore?: number;
+  /** AD-312: the WORLD-TIME the activity actually occurred, asserted by the caller (canonical
+   * `AddRequest.occurred_at`, mu-core `contracts/requests.py`). Private-plane wire only
+   * (`mode="local_server"`), exactly like mu-sdk-python's `add(occurred_at=...)`: the legacy/shared
+   * `MemoryCreateRequest` body is FROZEN and does not carry it, so on that path it is rejected
+   * rather than silently dropped. A `Date` is serialised as ISO-8601 UTC. */
+  occurredAt?: Date | string;
   idempotencyKey?: string;
   localMemoryId?: string;
   subject?: string;
@@ -146,6 +157,9 @@ export interface AddOptions extends RequestSignalOption {
    * configured there). */
   user?: string;
   session?: string;
+  /** design §2.5 private-plane field; validated (plane-gated) but, like mu-sdk-python, not yet on
+   * the `local_server` wire body — the real route has no engine-side `agent` yet. */
+  agent?: string;
 }
 
 export interface SearchOptions extends RequestSignalOption {
@@ -464,6 +478,7 @@ export class MemoryClient {
       {
         user: options.user,
         session: options.session,
+        agent: options.agent,
         visibility: options.visibility,
         subject: options.subject,
         predicate: options.predicate,
@@ -487,11 +502,27 @@ export class MemoryClient {
       if (options.importanceScore !== undefined) {
         body.importance_score = options.importanceScore;
       }
+      // AD-312: same include-rule as `importance_score` — sent only when supplied, so a caller
+      // that passes none produces a byte-identical body to before (mirrors mu-sdk-python).
+      if (options.occurredAt !== undefined) {
+        body.occurred_at =
+          options.occurredAt instanceof Date
+            ? options.occurredAt.toISOString()
+            : options.occurredAt;
+      }
       const response = await this._execute("POST", "/memories", {
         jsonBody: body,
         signal: options.signal,
       });
       return memoryWriteResultSchema.parse(response.jsonBody);
+    }
+    if (options.occurredAt !== undefined) {
+      // AD-312 parity: the FROZEN `MemoryCreateRequest` body has no `occurred_at`; forwarding it
+      // would be a silent no-op, so fail loud (same rule + same error as mu-sdk-python).
+      throw new PlaneFieldRejectedError("occurred_at", {
+        plane: "private",
+        reason: "the shared/legacy POST /memories body is frozen and carries no occurred_at",
+      });
     }
     const request: MemoryCreateRequest = memoryCreateRequestSchema.parse({
       content,
